@@ -1,10 +1,10 @@
-# dow.mr-joep.nl — download tracking system
+# Download tracking system
 
 Lightweight, self-hosted download tracker for an nginx download server.
 Plain PHP 8 + MariaDB, Bootstrap 5 and Chart.js (both bundled locally),
 no Composer, no frameworks, no external APIs.
 
-**Existing download URLs keep working unchanged** (`https://dow.mr-joep.nl/file.zip`).
+**Existing download URLs keep working unchanged** (`https://domain/file.zip`).
 Every request is logged *before* the file is served; the actual transfer is done
 by nginx via `X-Accel-Redirect`, so even a 260 GB file never touches PHP memory.
 
@@ -53,17 +53,17 @@ serve.php's own 404 regardless of what's actually on disk there.
 
 To add a new download: drop the file into `/home/dow/public_html/files/` (or
 upload it through the panel). It appears in the dashboard automatically, and
-`https://dow.mr-joep.nl/<filename>` starts working immediately — no config
+`https://domain/<filename>` starts working immediately — no config
 changes, no restart.
 
 ## nginx
 
-The live vhost is `/etc/nginx/sites-available/dow.mr-joep.nl.conf`, generated
+The live vhost is `/etc/nginx/sites-available/domain.conf`, generated
 from `nginx-example.conf` but adapted for this Virtualmin-managed server:
 root points at `public_html/public`, `/_protected/` (the X-Accel-Redirect
 target) is aliased to `public_html/files/`, and the existing SSL cert paths /
 webmail / admin subdomain redirects Virtualmin manages were preserved. A
-backup of the pre-deploy config is at `/root/dow.mr-joep.nl.conf.bak`.
+backup of the pre-deploy config is at `/root/domain.conf.bak`.
 
 `/phpmyadmin/` has its own `root /home/dow/public_html;` location block,
 since the phpMyAdmin install lives at `public_html/phpmyadmin/`, outside the
