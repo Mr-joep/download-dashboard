@@ -7,6 +7,46 @@ declare(strict_types=1);
  * whatever the browser cached, instead of the panel silently running stale JS
  * against fresh HTML (e.g. mismatched table columns after an edit here).
  */
+/**
+ * Running downloads for the live page (first render and api.php?action=live).
+ * With the download node: real progress and speed per download from the node.
+ * Returns ['rows' => [...], 'error' => ?string, 'progress' => bool].
+ */
+function panel_live_downloads(array $config): array
+{
+    $node = StorageNode::enabled($config) ? new StorageNode($config) : null;
+    if ($node === null) {
+        $rows = array_map(static fn (array $r): array => [
+            'started' => $r['requested_at'],
+            'ago'     => time_ago($r['requested_at']),
+            'file'    => $r['filename'] ?? $r['path'],
+            'ip'      => $r['ip'],
+            'size'    => $r['file_size'] !== null ? format_bytes((int) $r['file_size']) : '',
+            'percent' => null,
+        ], Stats::liveDownloads());
+        return ['rows' => $rows, 'error' => null, 'progress' => false];
+    }
+
+    try {
+        $live = Stats::liveNodeDownloads($node);
+    } catch (RuntimeException $e) {
+        return ['rows' => [], 'error' => $e->getMessage(), 'progress' => true];
+    }
+    $rows = array_map(static fn (array $r): array => [
+        'started'  => $r['started'],
+        'ago'      => time_ago($r['started']),
+        'file'     => $r['filename'] ?? $r['path'],
+        'ip'       => $r['ip'],
+        'size'     => $r['file_size'] !== null ? format_bytes((int) $r['file_size']) : '',
+        'done'     => format_bytes((int) $r['done']),
+        'percent'  => $r['percent'],
+        'speed'    => format_bytes((int) $r['rate']) . '/s',
+        'mbit'     => number_format($r['rate'] * 8 / 1e6, 0) . ' Mbit/s',
+        'segments' => (int) $r['segments'],
+    ], $live);
+    return ['rows' => $rows, 'error' => null, 'progress' => true];
+}
+
 function panel_asset(string $path): string
 {
     $file = __DIR__ . '/../' . $path;

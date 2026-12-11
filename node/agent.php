@@ -234,6 +234,19 @@ function handle_api(string $action, string $filesDir, string $secret): void
             json_out(['ok' => true, 'files' => list_files($filesDir), 'free' => @disk_free_space($filesDir)]);
             return;
 
+        case 'live':
+            // Written every second by node/dl-live.py (dlnode-live service).
+            $raw  = @file_get_contents('/run/dlnode/live.json');
+            $live = is_string($raw) ? json_decode($raw, true) : null;
+            if (!is_array($live) || !isset($live['updated'], $live['transfers'])) {
+                json_out(['ok' => false, 'error' => 'Live monitor (dlnode-live) is not running on the download server.']);
+            } elseif (time() - (float) $live['updated'] > 10) {
+                json_out(['ok' => false, 'error' => 'Live monitor (dlnode-live) on the download server stopped updating.']);
+            } else {
+                json_out(['ok' => true, 'transfers' => $live['transfers']]);
+            }
+            return;
+
         case 'stat':
             $full = existing_file($filesDir, (string) ($in['name'] ?? ''));
             json_out($full === null

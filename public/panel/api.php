@@ -11,13 +11,8 @@ header('Content-Type: application/json; charset=utf-8');
 
 switch ($_GET['action'] ?? '') {
     case 'live':
-        $rows = array_map(static fn (array $r): array => [
-            'started' => $r['requested_at'],
-            'ago'     => time_ago($r['requested_at']),
-            'file'    => $r['filename'] ?? $r['path'],
-            'ip'      => $r['ip'],
-            'size'    => $r['file_size'] !== null ? format_bytes((int) $r['file_size']) : '',
-        ], Stats::liveDownloads());
+        require_once __DIR__ . '/inc/layout.php';
+        $live = panel_live_downloads($config);
         $visitors = array_map(static fn (array $r): array => [
             'since' => $r['first_seen'],
             'ago'   => time_ago($r['first_seen']),
@@ -25,7 +20,13 @@ switch ($_GET['action'] ?? '') {
             'ua'    => $r['user_agent'],
             'path'  => $r['path'],
         ], Stats::liveVisitors());
-        echo json_encode(['rows' => $rows, 'visitors' => $visitors, 'updated' => date('H:i:s')]);
+        echo json_encode([
+            'rows'     => $live['rows'],
+            'error'    => $live['error'],
+            'progress' => $live['progress'],
+            'visitors' => $visitors,
+            'updated'  => date('H:i:s'),
+        ]);
         break;
 
     case 'charts':

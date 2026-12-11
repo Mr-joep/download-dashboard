@@ -13,6 +13,14 @@ NODE_DIR=$(cd "$(dirname "$0")" && pwd)
 SECRETS=/root/dlnode-secrets.txt
 
 # ---- secrets (generated once) ---------------------------------------------------
+# Never silently make new ones for a node that is already set up: the main
+# server would then no longer match (downloads, uploads and the panel break).
+if [ ! -f "$SECRETS" ] && grep -qE "'api_secret' => '[0-9a-f]{64}'" "$NODE_DIR/config.php" 2>/dev/null; then
+    echo "ERROR: $SECRETS is missing, but this node is already configured." >&2
+    echo "Restore it with the three node_* values from the MAIN server's config.php:" >&2
+    echo "  node_link_secret=...  node_api_secret=...  node_callback_key=...  (one per line, chmod 600)" >&2
+    exit 1
+fi
 if [ ! -f "$SECRETS" ]; then
     ( umask 077
       { echo "# Download node secrets. Copy into the MAIN server's config.php."
@@ -57,6 +65,12 @@ sed "s|__NODE_DIR__|$NODE_DIR|g" "$NODE_DIR/php-fpm-dlnode.conf" > /etc/php/8.4/
       -e "s|__MAIN_IP__|$MAIN_IP|g" \
       -e "s|__NODE_DIR__|$NODE_DIR|g" \
       "$NODE_DIR/nginx-speedtest.conf" > /etc/nginx/conf.d/speedtest.conf )
+
+# Live progress monitor (must be running before nginx sends it events)
+sed "s|__NODE_DIR__|$NODE_DIR|g" "$NODE_DIR/dlnode-live.service" > /etc/systemd/system/dlnode-live.service
+systemctl daemon-reload
+systemctl enable --now dlnode-live.service >/dev/null 2>&1
+systemctl restart dlnode-live.service
 
 php-fpm8.4 -t
 nginx -t

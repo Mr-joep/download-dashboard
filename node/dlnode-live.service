@@ -1,0 +1,20 @@
+[Unit]
+Description=Download node: live progress of running downloads (feeds the panel's live page)
+After=network.target
+Before=nginx.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I __NODE_DIR__/dl-live.py
+Restart=always
+RestartSec=2
+# Only needs ss, its socket and /run/dlnode.
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/run/dlnode
+RuntimeDirectory=dlnode
+RuntimeDirectoryPreserve=yes
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -117,6 +117,12 @@ main panel ── list/stat/delete/rename (HMAC) ──► node 192.168.11.17:80
 - **Completion:** the node reports bytes per transfer; resumes/segments of
   one link add up (`RequestLogger::addTransfer`).
 - Files copied onto the NAS share directly are picked up automatically, as before.
+- **Live page:** progress and speed are measured on the node. nginx sends a
+  start and an end event per download to `/run/dlnode/events.sock`. The
+  `dlnode-live` service (`node/dl-live.py`) matches them to the kernel's TCP
+  counters (`ss`, bytes the client acknowledged) every second, and the panel
+  reads the result via the node API (`api/live`). This is why port 81 has no
+  HTTP/2 and no keep-alive on `/f/`: one connection is one download.
 
 Code: `src/StorageNode.php` (main side), `node/` (node side: `agent.php`,
 `nginx-speedtest.conf`, `php-fpm-dlnode.conf`, `install.sh`).

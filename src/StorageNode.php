@@ -110,6 +110,20 @@ final class StorageNode
         return is_array($files) ? array_map('intval', $files) : [];
     }
 
+    /**
+     * Downloads running on the node right now, one entry per connection
+     * (segment): d, ip, started (unix time), range_start, bytes, rate (bytes/s).
+     * Measured by node/dl-live.py from the kernel's TCP counters.
+     */
+    public function liveTransfers(): array
+    {
+        $res = $this->call('live');
+        if (empty($res['ok'])) {
+            throw new RuntimeException((string) ($res['error'] ?? 'Live data unavailable.'));
+        }
+        return is_array($res['transfers'] ?? null) ? $res['transfers'] : [];
+    }
+
     /** ['size' => bytes] or null when the file does not exist. */
     public function stat(string $name): ?array
     {

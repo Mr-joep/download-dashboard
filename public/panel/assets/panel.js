@@ -96,18 +96,54 @@
                 td.colSpan = 5;
                 tbody.appendChild(tr);
             }
+            var errorBox = document.getElementById('live-error');
+            if (errorBox) {
+                errorBox.textContent = data.error || '';
+                errorBox.classList.toggle('d-none', !data.error);
+            }
+
             data.rows.forEach(function (r) {
                 var tr = document.createElement('tr');
                 cell(tr, r.started + ' (' + r.ago + ')', 'text-nowrap');
-                cell(tr, r.file);
+                var fileTd = document.createElement('td');
+                var fileSpan = document.createElement('span');
+                fileSpan.className = 'd-inline-block text-truncate mw-path';
+                fileSpan.textContent = r.file;
+                fileTd.appendChild(fileSpan);
+                tr.appendChild(fileTd);
                 cell(tr, r.ip, 'text-nowrap');
-                cell(tr, r.size, 'text-nowrap');
-                var td = document.createElement('td');
-                var badge = document.createElement('span');
-                badge.className = 'badge text-bg-warning';
-                badge.textContent = 'In progress';
-                td.appendChild(badge);
-                tr.appendChild(td);
+
+                if (data.progress) {
+                    // Progress measured on the download server (bytes the client confirmed).
+                    var pTd = document.createElement('td');
+                    var bar = document.createElement('div');
+                    bar.className = 'progress';
+                    bar.style.height = '6px';
+                    var inner = document.createElement('div');
+                    inner.className = 'progress-bar bg-primary';
+                    inner.style.width = (r.percent || 0) + '%';
+                    bar.appendChild(inner);
+                    var info = document.createElement('div');
+                    info.className = 'small text-secondary mt-1';
+                    info.textContent = (r.percent !== null ? r.percent + '% - ' : '') + r.done + ' of ' + r.size
+                        + (r.segments > 1 ? ' - ' + r.segments + ' connections' : '');
+                    pTd.appendChild(bar);
+                    pTd.appendChild(info);
+                    tr.appendChild(pTd);
+                    var sTd = cell(tr, r.speed + ' ', 'text-nowrap');
+                    var mbit = document.createElement('span');
+                    mbit.className = 'text-secondary small';
+                    mbit.textContent = '(' + r.mbit + ')';
+                    sTd.appendChild(mbit);
+                } else {
+                    cell(tr, r.size, 'text-nowrap');
+                    var td = document.createElement('td');
+                    var badge = document.createElement('span');
+                    badge.className = 'badge text-bg-warning';
+                    badge.textContent = 'In progress';
+                    td.appendChild(badge);
+                    tr.appendChild(td);
+                }
                 tbody.appendChild(tr);
             });
 
@@ -153,7 +189,9 @@
                 .then(render)
                 .catch(function () { /* keep the last table on network errors */ });
         };
-        setInterval(refresh, 5000);
+        // Every 2 s when the download server measures progress, else every 5 s.
+        var liveTable = tbody.closest('table');
+        setInterval(refresh, liveTable && liveTable.dataset.progress === '1' ? 2000 : 5000);
         refresh();
     }
 

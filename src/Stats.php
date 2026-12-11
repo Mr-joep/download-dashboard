@@ -62,7 +62,63 @@ final class Stats
 
     // ---- listings --------------------------------------------------------------
 
-    /** Downloads that started but have not finished yet. */
+    /**
+     * Downloads running right now on the download node, with progress and
+     * speed, one row per download (parallel segments of one link combined).
+     * Each row: requested_at, filename, path, ip, file_size, done, percent,
+     * rate, segments, started.
+     *
+     * @throws RuntimeException when the node cannot be asked
+     */
+    public static function liveNodeDownloads(StorageNode $node): array
+    {
+        $byId = [];
+        foreach ($node->liveTransfers() as $t) {
+            $id = (int) ($t['d'] ?? 0);
+            if ($id > 0) {
+                $byId[$id][] = $t;
+            }
+        }
+        if ($byId === []) {
+            return [];
+        }
+
+        $ids  = array_keys($byId);
+        $rows = Database::fetchAll(
+            'SELECT id, requested_at, filename, path, ip, file_size, bytes_sent FROM downloads
+              WHERE id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')',
+            $ids
+        );
+
+        $out = [];
+        foreach ($rows as $r) {
+            $segments = $byId[(int) $r['id']];
+            $size     = (int) $r['file_size'];
+            $live     = array_sum(array_map(static fn (array $t): int => (int) $t['bytes'], $segments));
+            $rate     = array_sum(array_map(static fn (array $t): int => (int) $t['rate'], $segments));
+            $started  = min(array_map(static fn (array $t): float => (float) $t['started'], $segments));
+
+            // Finished segments of this link are already in bytes_sent. A single
+            // resumed segment (Range: bytes=N-) continues from N.
+            $done = (int) $r['bytes_sent'] + $live;
+            if (count($segments) === 1 && (int) $r['bytes_sent'] === 0) {
+                $done = (int) $segments[0]['range_start'] + $live;
+            }
+            $done = $size > 0 ? min($done, $size) : $done;
+
+            $out[] = $r + [
+                'done'     => $done,
+                'percent'  => $size > 0 ? round($done / $size * 100, 1) : null,
+                'rate'     => $rate,
+                'segments' => count($segments),
+                'started'  => date('Y-m-d H:i:s', (int) $started),
+            ];
+        }
+        usort($out, static fn (array $a, array $b): int => strcmp($b['started'], $a['started']));
+        return $out;
+    }
+
+    /** Downloads that started but have not finished yet (storage = local). */
     public static function liveDownloads(): array
     {
         $since = date('Y-m-d H:i:s', time() - self::LIVE_WINDOW_HOURS * 3600);
