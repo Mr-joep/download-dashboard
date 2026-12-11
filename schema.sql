@@ -81,6 +81,7 @@ CREATE TABLE IF NOT EXISTS files (
     last_download   DATETIME        NULL,
     total_downloads INT UNSIGNED    NOT NULL DEFAULT 0,
     missing         TINYINT(1)      NOT NULL DEFAULT 0,  -- no longer present on disk (history is kept)
+    link_ttl        INT UNSIGNED    NULL,                -- download node: signed-link lifetime in seconds (0 = never, NULL = config default)
     PRIMARY KEY (id),
     UNIQUE KEY uq_filename (filename)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -108,7 +109,7 @@ CREATE TABLE IF NOT EXISTS settings (
     PRIMARY KEY (name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-INSERT IGNORE INTO settings (name, value) VALUES ('schema_version', '1');
+INSERT IGNORE INTO settings (name, value) VALUES ('schema_version', '2');
 
 -- ----------------------------------------------------------------------------
 -- Seed: known bot signatures.

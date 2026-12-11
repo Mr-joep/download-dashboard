@@ -79,7 +79,18 @@ if ($path === '/' || $path === '/robots.txt') {
 }
 
 $repo = new FileRepository($config);
-$file = ($method === 'GET' || $method === 'HEAD') ? $repo->resolve($path) : null;
+try {
+    $file = ($method === 'GET' || $method === 'HEAD') ? $repo->resolve($path) : null;
+} catch (RuntimeException $e) {
+    // Download node unreachable: say so instead of a misleading 404.
+    error_log('serve.php: ' . $e->getMessage());
+    RequestLogger::log($base + ['status' => 503]);
+    http_response_code(503);
+    header('Retry-After: 300');
+    header('Content-Type: text/html; charset=utf-8');
+    echo simple_page('Temporarily unavailable', 'The download server is not reachable right now. Please try again in a few minutes.');
+    exit;
+}
 
 if ($file === null) {
     RequestLogger::log($base + ['status' => 404]);
@@ -128,6 +139,20 @@ $logId  = RequestLogger::log($base + [
 ]);
 if ($counted) {
     $repo->recordDownload($fileId);
+}
+
+if (($node = $repo->node()) !== null) {
+    // The bytes come from the download node: send the visitor there with a
+    // signed link that lives as long as this file's "link valid" setting.
+    // dlid is part of the signature; the node reports the transfer back to
+    // public/node-complete.php with it when it ends.
+    $ttlRow = Database::fetch('SELECT link_ttl FROM files WHERE id = ?', [$fileId]);
+    $ttl    = isset($ttlRow['link_ttl']) ? (int) $ttlRow['link_ttl'] : StorageNode::defaultTtl($config);
+
+    header('Cache-Control: no-store');
+    header('Referrer-Policy: no-referrer');
+    header('Location: ' . $node->signedDownloadUrl($file['filename'], $logId, $ttl), true, 302);
+    exit;
 }
 
 if (($config['serve_method'] ?? 'xaccel') === 'xaccel') {

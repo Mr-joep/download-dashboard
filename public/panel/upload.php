@@ -6,6 +6,7 @@ require __DIR__ . '/inc/panel.php';
 
 $repo = new FileRepository($config);
 $repo->syncFromDisk();
+$node = $repo->node();
 
 $baseUrl   = rtrim((string) $config['public_base_url'], '/');
 $message   = null;
@@ -21,6 +22,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
 
     if (empty($config['upload_enabled'])) {
         $error = 'Uploads are disabled in config.php.';
+    } elseif ($node !== null) {
+        // Files go from the browser straight to the download node (panel.js
+        // + api.php upload_ticket/upload_done); nothing is uploaded here.
+        $error = 'Uploading to the download server needs JavaScript.';
     } elseif ($isChunked) {
         $uploadId    = (string) ($_POST['upload_id'] ?? '');
         $chunkIndex  = filter_var($_POST['chunk_index'] ?? '', FILTER_VALIDATE_INT);
@@ -118,9 +123,15 @@ $phpLimitBytes = min(
     ini_size_to_bytes((string) ini_get('post_max_size'))
 );
 $chunkSize = (int) max(1024 * 1024, min(45 * 1024 * 1024, floor($phpLimitBytes * 0.9)));
+if ($node !== null) {
+    $chunkSize = $node->chunkSize();
+}
 
 panel_header('Upload', 'upload');
 ?>
+<?php if ($repo->lastError() !== null): ?>
+<div class="alert alert-warning"><?= h($repo->lastError()) ?> The file list below may be out of date.</div>
+<?php endif; ?>
 <?php if ($error !== null): ?>
 <div class="alert alert-danger"><?= h($error) ?></div>
 <?php endif; ?>
@@ -148,9 +159,25 @@ panel_header('Upload', 'upload');
           <input type="hidden" name="csrf" value="<?= h(Auth::csrfToken()) ?>">
           <div class="mb-3">
             <label class="form-label" for="file">File(s)</label>
-            <input class="form-control" type="file" id="file" name="file" multiple required data-chunk-size="<?= $chunkSize ?>">
+            <input class="form-control" type="file" id="file" name="file" multiple required
+                   data-chunk-size="<?= $chunkSize ?>"<?= $node !== null ? ' data-node="1"' : '' ?>>
+            <?php if ($node !== null): ?>
+            <div class="form-text">Files go straight from your browser to the download server (<?= h(parse_url((string) $config['node_public_url'], PHP_URL_HOST) ?: '') ?>), in pieces of <?= h(format_bytes($chunkSize)) ?>. Files copied into its storage directly (scp/rsync/SMB) are picked up automatically.</div>
+            <?php else: ?>
             <div class="form-text">Files over <?= h(format_bytes($chunkSize)) ?> are split into pieces in the browser and reassembled on the server, so the Cloudflare 100 MB request limit doesn't apply. Extremely large files can still be copied to the server directly (scp/rsync); they are picked up automatically.</div>
+            <?php endif; ?>
           </div>
+          <?php if ($node !== null): ?>
+          <div class="mb-3">
+            <label class="form-label" for="link_ttl">Download link valid for</label>
+            <select class="form-select" id="link_ttl" name="link_ttl">
+              <?php foreach (StorageNode::TTL_OPTIONS as $seconds => $label): ?>
+              <option value="<?= $seconds ?>"<?= $seconds === StorageNode::defaultTtl($config) ? ' selected' : '' ?>><?= h($label) ?></option>
+              <?php endforeach; ?>
+            </select>
+            <div class="form-text">Every click on the shared link creates a fresh link to the download server that works this long; it is also how long a paused download can be resumed. The shared link itself never expires. Change it per file under Storage.</div>
+          </div>
+          <?php endif; ?>
           <div class="form-check mb-3">
             <input class="form-check-input" type="checkbox" id="overwrite" name="overwrite" value="1">
             <label class="form-check-label" for="overwrite">Overwrite if the file already exists</label>

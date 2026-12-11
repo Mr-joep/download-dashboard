@@ -6,6 +6,7 @@ require __DIR__ . '/inc/panel.php';
 
 $repo = new FileRepository($config);
 $repo->syncFromDisk();
+$node = $repo->node();
 
 $baseUrl = rtrim((string) $config['public_base_url'], '/');
 $message = null;
@@ -16,7 +17,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     $action = (string) ($_POST['action'] ?? '');
     $name   = (string) ($_POST['name'] ?? '');
 
-    if ($action === 'purge') {
+    if ($action === 'set_ttl') {
+        $ttl = filter_var($_POST['link_ttl'] ?? '', FILTER_VALIDATE_INT);
+        if ($ttl === false || !array_key_exists($ttl, StorageNode::TTL_OPTIONS)) {
+            $error = 'Invalid link lifetime.';
+        } else {
+            Database::run('UPDATE files SET link_ttl = ? WHERE filename = ?', [$ttl, $name]);
+            $message = 'New links for "' . $name . '" are valid for ' . StorageNode::TTL_OPTIONS[$ttl] . '. Links already handed out keep their old expiry.';
+        }
+    } elseif ($action === 'purge') {
         // Permanently forget a removed file's stats (downloads, first/last
         // seen). Only for files already gone from disk - an active file
         // must go through 'delete' first, which is what makes it "missing".
@@ -30,30 +39,34 @@ if (($_SERVER['REQUEST_METHOD'] ?? '') === 'POST') {
     } else {
         // resolve() (not sanitize_filename(), which strips directories via
         // basename()) so files_dir subdirectories keep working here too.
-        $file = $repo->resolve($name);
+        try {
+            $file = $repo->resolve($name);
+        } catch (RuntimeException $e) {
+            $file  = null;
+            $error = $e->getMessage();
+        }
 
-        if ($file === null) {
+        if ($error !== null) {
+            // download node unreachable, message set above
+        } elseif ($file === null) {
             $error = 'File not found.';
         } elseif ($action === 'delete') {
-            unlink($file['path']);
-            $repo->syncFromDisk();
-            $message = 'Deleted "' . $file['filename'] . '".';
+            $error = $repo->delete($file);
+            if ($error === null) {
+                $repo->syncFromDisk();
+                $message = 'Deleted "' . $file['filename'] . '".';
+            }
         } elseif ($action === 'rename') {
-            $newName   = sanitize_filename((string) ($_POST['new_name'] ?? ''));
-            $newTarget = $repo->filesDir() . DIRECTORY_SEPARATOR . $newName;
+            $newName = sanitize_filename((string) ($_POST['new_name'] ?? ''));
             if ($newName === '') {
                 $error = 'Invalid new file name.';
             } elseif (preg_match('/\.(php\d?|phtml|phar)(\.|$)/i', $newName) === 1) {
                 $error = 'PHP files cannot be served, so they cannot be uploaded or renamed to.';
             } elseif ($newName === $file['filename']) {
                 $error = 'That is already the current name.';
-            } elseif (is_file($newTarget)) {
-                $error = 'A file named "' . $newName . '" already exists.';
             } elseif (Database::fetch('SELECT id FROM files WHERE filename = ?', [$newName]) !== null) {
                 $error = 'That name was used before and its history is still on record. Pick a different name.';
-            } elseif (!rename($file['path'], $newTarget)) {
-                $error = 'Could not rename the file. Check that the files directory is writable for PHP.';
-            } else {
+            } elseif (($error = $repo->rename($file, $newName)) === null) {
                 // Keep the stats (downloads, first/last seen) attached under the new name.
                 Database::run('UPDATE files SET filename = ? WHERE filename = ?', [$newName, $file['filename']]);
                 $message = 'Renamed "' . $file['filename'] . '" to "' . $newName . '".';
@@ -69,6 +82,9 @@ $removed = Database::fetchAll('SELECT * FROM files WHERE missing = 1 ORDER BY fi
 
 panel_header('Storage', 'storage');
 ?>
+<?php if ($repo->lastError() !== null): ?>
+<div class="alert alert-warning"><?= h($repo->lastError()) ?> The file list below may be out of date.</div>
+<?php endif; ?>
 <?php if ($error !== null): ?>
 <div class="alert alert-danger"><?= h($error) ?></div>
 <?php endif; ?>
@@ -86,6 +102,7 @@ panel_header('Storage', 'storage');
           <th>Size</th>
           <th class="text-end">Downloads</th>
           <th>Uploaded / first seen</th>
+          <?php if ($node !== null): ?><th>Link valid</th><?php endif; ?>
           <th class="text-end">Actions</th>
         </tr>
       </thead>
@@ -97,6 +114,21 @@ panel_header('Storage', 'storage');
           <td class="text-nowrap"><?= h(format_bytes((int) $f['size'])) ?></td>
           <td class="text-end"><?= number_format((int) $f['total_downloads']) ?></td>
           <td class="text-nowrap"><?= h($f['uploaded_at'] ?? $f['first_seen'] ?? '-') ?></td>
+          <?php if ($node !== null): ?>
+          <td>
+            <?php $ttl = $f['link_ttl'] !== null ? (int) $f['link_ttl'] : StorageNode::defaultTtl($config); ?>
+            <form method="post" class="m-0">
+              <input type="hidden" name="csrf" value="<?= h(Auth::csrfToken()) ?>">
+              <input type="hidden" name="action" value="set_ttl">
+              <input type="hidden" name="name" value="<?= h($f['filename']) ?>">
+              <select class="form-select form-select-sm w-auto" name="link_ttl" data-autosubmit aria-label="Link valid for">
+                <?php foreach (StorageNode::TTL_OPTIONS as $seconds => $label): ?>
+                <option value="<?= $seconds ?>"<?= $seconds === $ttl ? ' selected' : '' ?>><?= h($label) ?></option>
+                <?php endforeach; ?>
+              </select>
+            </form>
+          </td>
+          <?php endif; ?>
           <td class="text-end text-nowrap">
             <a class="btn btn-sm btn-outline-secondary" href="<?= h($link) ?>">Download</a>
             <button class="btn btn-sm btn-outline-secondary" type="button"
@@ -112,7 +144,7 @@ panel_header('Storage', 'storage');
         </tr>
       <?php endforeach; ?>
       <?php if ($files === []): ?>
-        <tr><td colspan="5" class="text-center text-secondary py-4">No files yet.</td></tr>
+        <tr><td colspan="<?= $node !== null ? 6 : 5 ?>" class="text-center text-secondary py-4">No files yet.</td></tr>
       <?php endif; ?>
       </tbody>
     </table>

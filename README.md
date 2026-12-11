@@ -87,7 +87,67 @@ Reload after editing:
 nginx -t && systemctl reload nginx
 ```
 
-## How a download flows (production)
+## Download node (speedtest.mr-joep.nl) — `storage => 'node'`
+
+The files no longer live on the main server. They live on the **download
+node** (`download-server`, 192.168.11.17, files on the NAS share
+`/mnt/download`), which is also the only place the bytes are served from.
+The main server keeps the landing page, panel, database, logging and the
+shareable link `https://dow.mr-joep.nl/<file>`.
+
+```
+visitor ── https://dow.mr-joep.nl/file.zip ──► main: serve.php (log, bot checks)
+        ◄── 302 https://speedtest.mr-joep.nl:81/f/file.zip?d=<dlid>&e=<expires>&s=<sig>
+        ── GET (signed) ──────────────────────► node nginx: secure_link check, sendfile
+                                                 └─ post_action ─► main /_node/complete?d=&b=  (LAN)
+panel browser ── upload_ticket ──► main api.php
+              ── chunks + ticket ─► node /_u (agent.php) → /mnt/download
+              ── upload_done ─────► main api.php (registers file, returns link)
+main panel ── list/stat/delete/rename (HMAC) ──► node 192.168.11.17:8081 (LAN only)
+```
+
+- **Stealth:** on port 81 everything except a correctly signed link (or a
+  valid upload from the panel) gets the connection dropped without a reply
+  (nginx `444`). Wrong/missing SNI → TLS handshake refused; plain HTTP → dropped.
+- **Link lifetime per file** (Upload form, and changeable under Storage):
+  1 hour / 24 hours / 1 week / 1 month / never (`files.link_ttl`). The dow
+  link never expires; each click mints a node link valid that long, which is
+  also how long a paused download can be resumed. A correctly signed but
+  expired node link redirects back to the dow link for a fresh one.
+- **Completion:** the node reports bytes per transfer; resumes/segments of
+  one link add up (`RequestLogger::addTransfer`).
+- Files copied onto the NAS share directly are picked up automatically, as before.
+
+Code: `src/StorageNode.php` (main side), `node/` (node side: `agent.php`,
+`nginx-speedtest.conf`, `php-fpm-dlnode.conf`, `install.sh`).
+
+### Setting it up
+
+Node (this repo checked out on the node):
+
+1. `sudo node/install.sh <main-server-LAN-IP>`. Re-run it after a `git pull`
+   or an IP change. The first run writes `/root/dlnode-secrets.txt` and a temporary self-signed cert.
+2. Let's Encrypt via the Cloudflare DNS challenge (port 81 can't do HTTP-01):
+   put a Cloudflare API token (Zone → DNS → Edit, zone mr-joep.nl) in
+   `/root/.secrets/cloudflare.ini` as `dns_cloudflare_api_token = …` (chmod 600), then
+   `certbot certonly --dns-cloudflare --dns-cloudflare-credentials /root/.secrets/cloudflare.ini -d speedtest.mr-joep.nl --deploy-hook "systemctl reload nginx"`
+   and run `node/install.sh <ip>` once more to switch to the real cert.
+3. Router: forward external TCP 81 → 192.168.11.17:81 (not 8081).
+   Cloudflare DNS: `speedtest` A record, **DNS only** (grey cloud).
+
+Main server:
+
+1. `git pull`, then `mysql -u dow -p dow < migrations/002_link_ttl.sql`.
+2. In `config.php`, fill `node_link_secret`, `node_api_secret`,
+   `node_callback_key` from the node's `/root/dlnode-secrets.txt`. PHP needs the
+   curl extension.
+3. Add the `location = /_node/complete` block from `nginx-example.conf` to the
+   live vhost, above `location /`, and reload nginx.
+
+`'storage' => 'local'` restores the old behaviour (files_dir + X-Accel-Redirect),
+e.g. for local development.
+
+## How a download flows (production, `storage => 'local'`)
 
 1. Client requests `/file.zip`; nginx passes it to `public/serve.php`.
 2. serve.php detects bots/suspicious patterns, upserts the `files` row and

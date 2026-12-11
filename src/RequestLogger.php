@@ -65,6 +65,24 @@ final class RequestLogger
     }
 
     /**
+     * Download node callback (public/node-complete.php). Resumes and
+     * download-manager segments of one signed link all carry the same id and
+     * each reports only its own part, so bytes are added up; the download is
+     * completed once the parts together cover the whole file.
+     */
+    public static function addTransfer(int $id, int $bytesSent): void
+    {
+        Database::run(
+            'UPDATE downloads
+                SET completed   = IF(file_size IS NOT NULL AND file_size > 0 AND bytes_sent + :bytes2 >= file_size, 1, 0),
+                    bytes_sent  = bytes_sent + :bytes,
+                    finished_at = :finished
+              WHERE id = :id AND is_download = 1',
+            ['bytes' => $bytesSent, 'bytes2' => $bytesSent, 'finished' => now(), 'id' => $id]
+        );
+    }
+
+    /**
      * Same as finalize(), but for nginx's post_action callback: nginx's
      * post_action subrequest only exposes the *original* client request
      * (method/path/headers), not the X-Accel-Redirect target's query string

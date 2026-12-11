@@ -18,6 +18,12 @@
         });
     });
 
+    // ---- storage: selects that save on change (per-file link lifetime) -------
+    document.addEventListener('change', function (e) {
+        var el = e.target.closest('[data-autosubmit]');
+        if (el && el.form) el.form.submit();
+    });
+
     // ---- storage: rename modal + delete confirmation -------------------------
     document.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-rename-name]');
@@ -308,8 +314,97 @@
                 });
             };
 
+            // ---- download-node mode: the browser sends the file straight to
+            // the download server. api.php hands out a signed ticket for the
+            // file, the chunks go to the node, then api.php registers it.
+            var nodeMode = fileInput.dataset.node === '1';
+            var ttlSelect = document.getElementById('link_ttl');
+
+            var postApi = function (action, fields) {
+                var fd = new FormData();
+                fd.append('csrf', csrf);
+                Object.keys(fields).forEach(function (k) { fd.append(k, fields[k]); });
+                return fetch('api.php?action=' + action, { method: 'POST', body: fd, credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .catch(function () { return { success: false, error: 'Panel request failed' }; });
+            };
+
+            var uploadToNode = function (file, allowOverwrite, row) {
+                var ttl = ttlSelect ? ttlSelect.value : '';
+                var bar = row.querySelector('.progress-bar');
+                var ticket;
+
+                var sendChunk = function (index, attempt) {
+                    var size = ticket.chunk_size;
+                    var start = index * size;
+                    var end = Math.min(start + size, file.size);
+                    var total = Math.max(1, Math.ceil(file.size / size));
+
+                    return new Promise(function (resolve, reject) {
+                        var xhr = new XMLHttpRequest();
+                        xhr.open('POST', ticket.url, true);
+                        xhr.upload.addEventListener('progress', function (e) {
+                            if (!e.lengthComputable || !file.size) return;
+                            var pct = Math.min(100, Math.round(((start + e.loaded * (end - start) / e.total) / file.size) * 100));
+                            bar.style.width = pct + '%';
+                            setRowState(row, 'bg-primary', pct + '%' + (attempt > 1 ? ' (retry ' + (attempt - 1) + ')' : ''));
+                        });
+                        xhr.onload = function () {
+                            var data = null;
+                            try { data = JSON.parse(xhr.responseText); } catch (err) { /* ignore */ }
+                            if (data && data.success) {
+                                resolve(data);
+                            } else if (data) {
+                                reject({ fatal: true, msg: data.error || 'Upload failed' });
+                            } else {
+                                reject({ fatal: false, msg: 'Upload failed (HTTP ' + xhr.status + ')' });
+                            }
+                        };
+                        // The node drops refused requests without a reply, which
+                        // also lands here; retrying a chunk is always safe.
+                        xhr.onerror = function () { reject({ fatal: false, msg: 'Network error' }); };
+
+                        var fd = new FormData();
+                        fd.append('ticket', ticket.ticket);
+                        fd.append('chunk_index', String(index));
+                        fd.append('total_chunks', String(total));
+                        fd.append('chunk', file.slice(start, end), 'chunk');
+                        xhr.send(fd);
+                    }).then(function () {
+                        return index < total - 1 ? sendChunk(index + 1, 1) : null;
+                    }, function (err) {
+                        if (err.fatal || attempt >= 3) throw err.msg;
+                        setRowState(row, 'bg-primary', 'Retrying…');
+                        return new Promise(function (r) { setTimeout(r, 2000 * attempt); })
+                            .then(function () { return sendChunk(index, attempt + 1); });
+                    });
+                };
+
+                return postApi('upload_ticket', {
+                    name: file.name,
+                    size: String(file.size),
+                    overwrite: allowOverwrite ? '1' : '0'
+                }).then(function (t) {
+                    if (!t.success) throw (t.error || 'Could not start the upload');
+                    ticket = t;
+                    return sendChunk(0, 1);
+                }).then(function () {
+                    setRowState(row, 'bg-primary', 'Finishing…');
+                    return postApi('upload_done', { name: ticket.name, link_ttl: ttl });
+                }).then(function (d) {
+                    if (!d.success) throw (d.error || 'Upload failed');
+                    bar.style.width = '100%';
+                    setRowState(row, 'bg-success', 'Done (' + d.size + ')');
+                }).catch(function (err) {
+                    setRowState(row, 'bg-danger', typeof err === 'string' ? err : 'Upload failed');
+                });
+            };
+
             var uploadFile = function (file, allowOverwrite) {
                 var row = buildRow(file);
+                if (nodeMode) {
+                    return uploadToNode(file, allowOverwrite, row);
+                }
                 return file.size > chunkSize
                     ? uploadChunked(file, allowOverwrite, row)
                     : uploadWhole(file, allowOverwrite, row);
