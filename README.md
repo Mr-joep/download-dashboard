@@ -195,6 +195,21 @@ marked in `public/serve.php`, right before the request is logged as a download.
 The `settings` table is reserved for their configuration. Bot signatures can be
 managed in the `bots` table without code changes.
 
+## Summary tables (panel speed)
+
+The `downloads` log keeps every request forever and is mostly scanner noise
+(millions of 404s), so the panel never aggregates it directly. Totals, "top
+missing paths", Top IPs and all charts come from `daily_stats`, `path_stats`
+and `ip_stats`. `StatsRollup::catchUp()` keeps those up to date by adding up
+only the log rows logged since the last run (watermark `settings.rollup_last_id`).
+It runs on every panel page load (usually a few ms), so nothing extra happens
+while a visitor's request is logged. The row listings still read the log, 50
+rows per page. Search shows Newer/Older without an exact total, and the IP
+filter matches IPs that *start with* the input, so it can use the index.
+
+- First install / after restoring an old DB: `php bin/rebuild-stats.php`
+- Numbers look off: `php bin/rebuild-stats.php --reset` (rebuilds from the full log, ~1–2 min)
+
 ## Notes
 
 - `downloads` stores **all** requests (also 404s and probes), per the spec.

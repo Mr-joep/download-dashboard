@@ -29,6 +29,7 @@ switch ($_GET['action'] ?? '') {
         break;
 
     case 'charts':
+        StatsRollup::catchUp(20000, 3.0);
         $days = 30;
         echo json_encode([
             'daily'    => Stats::downloadsPerDay($days),

@@ -23,7 +23,8 @@ if (!in_array($filters['type'], ['', 'downloads', '404', 'bots', 'suspicious'], 
 
 $perPage = 50;
 $page    = max(1, (int) ($_GET['page'] ?? 1));
-[$rows, $total] = Stats::search($filters, $perPage, ($page - 1) * $perPage);
+[$rows, $hasMore] = Stats::search($filters, $perPage, ($page - 1) * $perPage);
+$first = ($page - 1) * $perPage + 1;
 
 $query = http_build_query(array_filter($filters, static fn (string $v): bool => $v !== ''));
 $types = ['' => 'All requests', 'downloads' => 'Downloads', '404' => '404s', 'bots' => 'Bots', 'suspicious' => 'Suspicious'];
@@ -38,7 +39,8 @@ panel_header('Search', 'search');
     </div>
     <div class="col-md-2">
       <label class="form-label small" for="f-ip">IP</label>
-      <input class="form-control form-control-sm" id="f-ip" name="ip" value="<?= h($filters['ip']) ?>">
+      <input class="form-control form-control-sm" id="f-ip" name="ip" value="<?= h($filters['ip']) ?>"
+             placeholder="starts with, e.g. 77.166" title="Matches IPs that start with this">
     </div>
     <div class="col-md-2">
       <label class="form-label small" for="f-from">From</label>
@@ -64,7 +66,9 @@ panel_header('Search', 'search');
 </form>
 
 <div class="card">
-  <div class="card-header"><?= number_format($total) ?> result<?= $total === 1 ? '' : 's' ?></div>
+  <div class="card-header">
+    <?php if ($rows === []): ?>No results<?php else: ?>Results <?= number_format($first) ?>&ndash;<?= number_format($first + count($rows) - 1) ?><?= $hasMore ? ' (more on the next page)' : '' ?><?php endif; ?>
+  </div>
   <div class="table-responsive">
     <table class="table table-sm table-hover align-middle mb-0">
       <thead>
@@ -89,5 +93,5 @@ panel_header('Search', 'search');
   </div>
 </div>
 <?php
-panel_pagination($total, $page, $perPage, 'search.php' . ($query !== '' ? '?' . $query : ''));
+panel_pager($hasMore, $page, 'search.php' . ($query !== '' ? '?' . $query : ''));
 panel_footer();

@@ -6,6 +6,10 @@ declare(strict_types=1);
  * All read queries for the panel: dashboard counters, page listings and the
  * chart datasets. Time series are gap-filled here so the charts always show
  * a continuous axis.
+ *
+ * Totals, top lists and charts come from the summary tables kept by
+ * StatsRollup (daily_stats, path_stats, ip_stats); only the paged row
+ * listings read the `downloads` log itself, 50 rows at a time.
  */
 final class Stats
 {
@@ -31,10 +35,22 @@ final class Stats
             'downloads_week'  => $downloadsSince($week),
             'downloads_month' => $downloadsSince($month),
             'total_files'     => (int) Database::value('SELECT COUNT(*) FROM files WHERE missing = 0'),
-            'total_requests'  => (int) Database::value('SELECT COUNT(*) FROM downloads'),
-            'requests_404'    => (int) Database::value('SELECT COUNT(*) FROM downloads WHERE status = 404'),
-            'bot_requests'    => (int) Database::value('SELECT COUNT(*) FROM downloads WHERE is_bot = 1'),
+            'total_requests'  => self::dailyTotal('requests'),
+            'requests_404'    => self::dailyTotal('not_found'),
+            'bot_requests'    => self::dailyTotal('bots'),
         ];
+    }
+
+    /**
+     * All-time sum of one daily_stats column. $column is always one of the
+     * fixed names below, never user input.
+     */
+    private static function dailyTotal(string $column): int
+    {
+        if (!in_array($column, ['requests', 'downloads', 'not_found', 'bots', 'suspicious', 'bot_or_suspicious'], true)) {
+            throw new InvalidArgumentException('Unknown daily_stats column: ' . $column);
+        }
+        return (int) Database::value("SELECT COALESCE(SUM($column), 0) FROM daily_stats");
     }
 
     public static function recentActivity(int $limit = 15): array
@@ -89,12 +105,8 @@ final class Stats
     public static function topIps(int $limit = 100): array
     {
         return Database::fetchAll(
-            'SELECT ip,
-                    SUM(counted)      AS downloads,
-                    COUNT(*)          AS requests,
-                    MAX(requested_at) AS last_seen
-               FROM downloads
-              GROUP BY ip
+            'SELECT ip, downloads, requests, last_seen
+               FROM ip_stats
               ORDER BY downloads DESC, requests DESC
               LIMIT ' . (int) $limit
         );
@@ -103,12 +115,12 @@ final class Stats
     /** @return array{0: array, 1: int} */
     public static function botRequests(string $filter, int $limit, int $offset): array
     {
-        $where = match ($filter) {
-            'known'      => 'is_bot = 1',
-            'suspicious' => 'is_suspicious = 1',
-            default      => '(is_bot = 1 OR is_suspicious = 1)',
+        [$where, $column] = match ($filter) {
+            'known'      => ['is_bot = 1', 'bots'],
+            'suspicious' => ['is_suspicious = 1', 'suspicious'],
+            default      => ['(is_bot = 1 OR is_suspicious = 1)', 'bot_or_suspicious'],
         };
-        $total = (int) Database::value("SELECT COUNT(*) FROM downloads WHERE $where");
+        $total = self::dailyTotal($column);
         $rows  = Database::fetchAll(
             "SELECT * FROM downloads WHERE $where
               ORDER BY id DESC LIMIT " . (int) $limit . ' OFFSET ' . (int) $offset
@@ -119,7 +131,7 @@ final class Stats
     /** @return array{0: array, 1: int} */
     public static function notFoundRequests(int $limit, int $offset): array
     {
-        $total = (int) Database::value('SELECT COUNT(*) FROM downloads WHERE status = 404');
+        $total = self::dailyTotal('not_found');
         $rows  = Database::fetchAll(
             'SELECT * FROM downloads WHERE status = 404
               ORDER BY id DESC LIMIT ' . (int) $limit . ' OFFSET ' . (int) $offset
@@ -130,15 +142,16 @@ final class Stats
     public static function topMissingPaths(int $limit = 10): array
     {
         return Database::fetchAll(
-            'SELECT path, COUNT(*) AS hits, MAX(requested_at) AS last_seen
-               FROM downloads WHERE status = 404
-              GROUP BY path ORDER BY hits DESC LIMIT ' . (int) $limit
+            'SELECT path, hits, last_seen FROM path_stats ORDER BY hits DESC LIMIT ' . (int) $limit
         );
     }
 
     /**
-     * Search on filename/path, IP, date range and request type.
-     * @return array{0: array, 1: int}
+     * Search on filename/path, IP (prefix: "77.166" finds 77.166.x.x, using
+     * the ip index), date range and request type. No exact total: counting
+     * all matches can mean reading the whole log, so this returns whether
+     * there is a next page instead.
+     * @return array{0: array, 1: bool} rows + has more
      */
     public static function search(array $f, int $limit, int $offset): array
     {
@@ -153,7 +166,7 @@ final class Stats
         }
         if ($f['ip'] !== '') {
             $where[]  = 'ip LIKE ?';
-            $params[] = '%' . addcslashes($f['ip'], '%_\\') . '%';
+            $params[] = addcslashes($f['ip'], '%_\\') . '%';
         }
         if ($f['from'] !== '') {
             $where[]  = 'requested_at >= ?';
@@ -170,36 +183,36 @@ final class Stats
             case 'suspicious': $where[] = 'is_suspicious = 1'; break;
         }
 
-        $sql   = $where !== [] ? ' WHERE ' . implode(' AND ', $where) : '';
-        $total = (int) Database::value('SELECT COUNT(*) FROM downloads' . $sql, $params);
-        $rows  = Database::fetchAll(
+        $sql  = $where !== [] ? ' WHERE ' . implode(' AND ', $where) : '';
+        $rows = Database::fetchAll(
             'SELECT * FROM downloads' . $sql .
-            ' ORDER BY id DESC LIMIT ' . (int) $limit . ' OFFSET ' . (int) $offset,
+            ' ORDER BY id DESC LIMIT ' . ((int) $limit + 1) . ' OFFSET ' . (int) $offset,
             $params
         );
-        return [$rows, $total];
+        $hasMore = count($rows) > $limit;
+        return [array_slice($rows, 0, $limit), $hasMore];
     }
 
     // ---- chart data --------------------------------------------------------------
 
     public static function downloadsPerDay(int $days = 30): array
     {
-        return self::perDay('counted = 1', $days);
+        return self::perDay('downloads', $days);
     }
 
     public static function notFoundPerDay(int $days = 30): array
     {
-        return self::perDay('status = 404', $days);
+        return self::perDay('not_found', $days);
     }
 
     public static function knownBotsPerDay(int $days = 30): array
     {
-        return self::perDay('is_bot = 1', $days);
+        return self::perDay('bots', $days);
     }
 
     public static function suspiciousPerDay(int $days = 30): array
     {
-        return self::perDay('is_suspicious = 1', $days);
+        return self::perDay('suspicious', $days);
     }
 
     public static function downloadsPerMonth(int $months = 12): array
@@ -208,11 +221,11 @@ final class Stats
         $start = $start->modify('-' . ($months - 1) . ' months');
 
         $rows = Database::fetchAll(
-            "SELECT DATE_FORMAT(requested_at, '%Y-%m') AS m, COUNT(*) AS c
-               FROM downloads
-              WHERE counted = 1 AND requested_at >= ?
-              GROUP BY DATE_FORMAT(requested_at, '%Y-%m')",
-            [$start->format('Y-m-d 00:00:00')]
+            "SELECT DATE_FORMAT(day, '%Y-%m') AS m, SUM(downloads) AS c
+               FROM daily_stats
+              WHERE day >= ?
+              GROUP BY DATE_FORMAT(day, '%Y-%m')",
+            [$start->format('Y-m-d')]
         );
         $byMonth = array_column($rows, 'c', 'm');
 
@@ -246,8 +259,8 @@ final class Stats
     public static function chartTopIps(int $limit = 10): array
     {
         $rows = Database::fetchAll(
-            'SELECT ip, COUNT(*) AS c FROM downloads
-              WHERE counted = 1 GROUP BY ip ORDER BY c DESC LIMIT ' . (int) $limit
+            'SELECT ip, downloads AS c FROM ip_stats
+              WHERE downloads > 0 ORDER BY downloads DESC, requests DESC LIMIT ' . (int) $limit
         );
         return [
             'labels' => array_column($rows, 'ip'),
@@ -255,17 +268,17 @@ final class Stats
         ];
     }
 
-    /** Requests per day matching a fixed internal condition, gap-filled. */
-    private static function perDay(string $where, int $days): array
+    /** One daily_stats column per day for the last $days days, gap-filled. */
+    private static function perDay(string $column, int $days): array
     {
+        if (!in_array($column, ['downloads', 'not_found', 'bots', 'suspicious'], true)) {
+            throw new InvalidArgumentException('Unknown daily_stats column: ' . $column);
+        }
         $start = new DateTimeImmutable(date('Y-m-d', strtotime('-' . ($days - 1) . ' days')));
 
         $rows = Database::fetchAll(
-            "SELECT DATE(requested_at) AS d, COUNT(*) AS c
-               FROM downloads
-              WHERE $where AND requested_at >= ?
-              GROUP BY DATE(requested_at)",
-            [$start->format('Y-m-d 00:00:00')]
+            "SELECT day AS d, $column AS c FROM daily_stats WHERE day >= ?",
+            [$start->format('Y-m-d')]
         );
         $byDay = array_column($rows, 'c', 'd');
 

@@ -126,6 +126,29 @@ function download_status_badge(array $r): string
     return '<span class="badge text-bg-secondary">Partial</span>';
 }
 
+/**
+ * Prev/next pagination without a total (for searches, where counting every
+ * match could mean reading the whole log). $baseUrl must not contain a page parameter.
+ */
+function panel_pager(bool $hasMore, int $page, string $baseUrl): void
+{
+    if ($page <= 1 && !$hasMore) {
+        return;
+    }
+    $sep = str_contains($baseUrl, '?') ? '&' : '?';
+    echo '<nav class="d-flex align-items-center gap-2 mt-3">';
+    if ($page > 1) {
+        echo '<a class="btn btn-sm btn-outline-secondary" href="'
+            . h($baseUrl . $sep . 'page=' . ($page - 1)) . '">&laquo; Newer</a>';
+    }
+    echo '<span class="text-secondary small">Page ' . $page . '</span>';
+    if ($hasMore) {
+        echo '<a class="btn btn-sm btn-outline-secondary" href="'
+            . h($baseUrl . $sep . 'page=' . ($page + 1)) . '">Older &raquo;</a>';
+    }
+    echo '</nav>';
+}
+
 /** Simple prev/next pagination. $baseUrl must not contain a page parameter. */
 function panel_pagination(int $total, int $page, int $perPage, string $baseUrl): void
 {
